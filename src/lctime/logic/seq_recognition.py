@@ -218,10 +218,16 @@ class DFFExtractor:
         # Trace back the output towards the inputs.
         latch_path = []
         current_nodes = set()
+        visited = set()
         for output in outputs:
             current_nodes.update(output.function.atoms(sympy.Symbol))
         while current_nodes:
             node = current_nodes.pop()
+            if node in visited:
+                # The data of the first latch can depend on the state of the second one (the
+                # recirculating mux of an enable flip-flop): stop there instead of looping.
+                continue
+            visited.add(node)
             if node in c.outputs:
                 next = c.outputs[node]
                 current_nodes.update(next.function.atoms(sympy.Symbol))

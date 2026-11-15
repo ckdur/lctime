@@ -292,10 +292,13 @@ def _all_simple_paths_multigraph(graph: nx.MultiGraph, source, target, cutoff=No
                 )
         else:
             assert len(visited) == cutoff
-            # TODO: Is this correct?
-            count = (list(children) + [child]).count(target)
-            for i in range(count):
-                yield list(edges) + [((child_source, child), child_key)]
+            # Last edge allowed: every remaining edge of this node that ends on the target is a
+            # path. The iterator yields ((u, v), key), not nodes, so compare the end nodes (counting
+            # the tuples against the target found none, and the result depended on the edge order).
+            last = [((child_source, child), child_key)] + list(children)
+            for (u, v), k in last:
+                if v == target:
+                    yield list(edges) + [((u, v), k)]
             stack.pop()
             visited.popitem()
             edges = edges[:-1]
@@ -510,15 +513,43 @@ def _resolve_intermediate_variables(formulas: Dict[sympy.Symbol, boolalg.Boolean
     # Set of symbols that will not be substituted.
     stop_atoms = set(inputs)
 
-    while formula.atoms(sympy.Symbol) - stop_atoms:
-
-        for a in formula.atoms(sympy.Symbol) - stop_atoms:
-            stop_atoms.update(formula.atoms(sympy.Symbol))
-            if a in formulas:
-                formula = formula.subs({a: formulas[a]})
-                formula = simplify_logic(formula)
+    # Nets on a feedback loop are expanded once each (that gives the formula of a memory in terms
+    # of itself); the other nets are substituted until none is left. Marking every atom of the
+    # current formula as stopped (as before) left an intermediate net unresolved when another
+    # expansion brought it back, and which one depended on the iteration order of a set, i.e. on
+    # the hash seed of the process.
+    cyclic = _cyclic_nets(formulas)
+    expanded = set()
+    while True:
+        pending = sorted((a for a in formula.atoms(sympy.Symbol) - stop_atoms
+                          if a in formulas and not (a in cyclic and a in expanded)), key=str)
+        if not pending:
+            break
+        expanded.update(pending)
+        for a in pending:
+            formula = formula.subs(a, formulas[a])
+        formula = simplify_logic(formula)
 
     return formula
+
+
+def _cyclic_nets(formulas: Dict[sympy.Symbol, boolalg.Boolean]) -> Set[sympy.Symbol]:
+    """ Nets that are on a feedback loop of the formulas. """
+    g = nx.DiGraph()
+    for out, f in formulas.items():
+        g.add_node(out)
+        if isinstance(f, boolalg.Boolean):
+            for a in f.atoms(sympy.Symbol):
+                g.add_edge(out, a)
+    cyclic = set()
+    for scc in nx.strongly_connected_components(g):
+        if len(scc) > 1:
+            cyclic.update(scc)
+        else:
+            (n,) = scc
+            if g.has_edge(n, n):
+                cyclic.add(n)
+    return cyclic
 
 
 def test_resolve_intermediate_variables():
@@ -849,11 +880,18 @@ def analyze_circuit_graph(graph: nx.MultiGraph,
 
             new_wavefront = set()
 
-            if out not in nets_of_memory_loops:
+            if out not in memory_by_output_net:
                 logger.debug(f"Find formula for {out}.")
 
                 assert isinstance(out, boolalg.Boolean)
-                formula = _resolve_intermediate_variables(formulas_high, inputs | nets_of_memory_loops, out)
+                if out in nets_of_memory_loops:
+                    # A net of a feedback loop that is not the output of a memory (it can always
+                    # be written, e.g. the recirculating mux of an enable flip-flop): resolve it
+                    # down to the memory outputs.
+                    stop = inputs | memory_by_output_net.keys()
+                else:
+                    stop = inputs | nets_of_memory_loops
+                formula = _resolve_intermediate_variables(formulas_high, stop, out)
                 output_formulas[out] = formula
 
                 # Find new wavefront.
