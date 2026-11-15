@@ -211,11 +211,15 @@ def characterize_comb_cell(
                 simulation.simulator.cmd("reset")
                 
                     
-                # Get the breakpoint condition.
+                # Get the breakpoint condition: the output has switched and the input ramp is over
+                # (with a slow input a fast multi-stage cell switches its output before the input
+                # reaches 50%: stopping at the output alone lost the input edge, AOI221D4 at ff).
+                # Conditions of one stop command are a conjunction in ngspice.
+                t_input_end = float(input_wave.x[-1])
                 if expected_output:
-                    simulation.set_breakpoint(f"stop when v({output_pin}) > {vdd * 0.99}")
+                    simulation.set_breakpoint(f"stop when v({output_pin}) > {vdd * 0.99} when time > {t_input_end}")
                 else:
-                    simulation.set_breakpoint(f"stop when v({output_pin}) < {vdd * 0.01}")
+                    simulation.set_breakpoint(f"stop when v({output_pin}) < {vdd * 0.01} when time > {t_input_end}")
 
                 # Set input voltages.
                 for net, value in input_voltages.items():

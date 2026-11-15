@@ -155,7 +155,9 @@ def create_power_template_table(library: Group, n: int, m: int) -> Group:
         n=n,
         m=m,
         variable1='total_output_net_capacitance',
-        variable2='input_net_transition'
+        # The axis of a power_lut_template is input_transition_time (input_net_transition is the
+        # one of lu_table_template): OpenSTA rejects the other name ("unsupported table axes")
+        variable2='input_transition_time'
     )
 
 

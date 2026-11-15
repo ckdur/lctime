@@ -143,8 +143,12 @@ def characterize_flip_flop_output(
                 for pin, value in static_inputs.items()
             }
 
+            # Is the observed output the inverse of the data input (QN of a flip-flop)?
+            pulse_output_inverted = _output_inverted(cell_type, data_in_pin, data_out_pin, static_inputs)
+
             def find_min_clock_pulse_width(clock_pulse_polarity: bool, rising_data_edge: bool):
                 min_clock_pulse_width, delay = seq.find_minimum_clock_pulse_width(
+                    inverted_output=pulse_output_inverted,
                     simulation=simulation,
                     cell_config=cell_conf,
                     ff_clock_edge_polarity=clock_edge_polarity,
@@ -199,6 +203,7 @@ def characterize_flip_flop_output(
                 output_load_capacitance=0,  # TODO: Is it accurate to assume zero output load?
 
                 static_input_voltages=static_input_voltages,
+                inverted_output=pulse_output_inverted,
                 clock_pulse_width_guess=max(min_pulse_width_high, min_pulse_width_low)
             )
 
@@ -616,3 +621,25 @@ def _characterize_async_arcs(
             ],
             groups=[table]
         ))
+
+def _output_inverted(cell_type, data_in_pin: str, data_out_pin: str, static_inputs) -> bool:
+    """ True if the output follows the inverse of the data input (with the other inputs static):
+    the state is inverted relative to the data, or the output relative to the state. """
+    f = cell_type.outputs[sympy.Symbol(data_out_pin)].function
+    a = {(k if isinstance(k, sympy.Symbol) else sympy.Symbol(str(k))): v for k, v in static_inputs.items()}
+    state0 = dict(a)
+    state0[cell_type.internal_state] = False
+    if cell_type.internal_state_n is not None:
+        state0[cell_type.internal_state_n] = True
+    output_inverted = f.subs(state0)
+    data0 = dict(a)
+    data0[sympy.Symbol(data_in_pin)] = False
+    data0[cell_type.internal_state] = False
+    state_inverted = cell_type.next_state.subs(data0)
+    inv = output_inverted ^ state_inverted
+    logger.debug(f"Output {data_out_pin} = {f}: inverted against the state {output_inverted}, "
+                 f"state inverted against {data_in_pin} {state_inverted} (static {a})")
+    if inv in (sympy.true, sympy.false, True, False):
+        return bool(inv)
+    logger.warning(f"Cannot tell if {data_out_pin} is inverted relative to {data_in_pin}; assume not.")
+    return False

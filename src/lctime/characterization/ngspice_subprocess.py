@@ -55,7 +55,8 @@ class CellSimulation:
         ground_net: str = "GND",
         simulation_title: str = "<UNTITLED SIMULATION>",
         initial_node_voltages: Dict[str, float] = None,
-        set_initial_voltages_for_outputs: bool = True
+        set_initial_voltages_for_outputs: bool = True,
+        temperature: float = 25
     ):
         """
         :param simulator:
@@ -69,6 +70,7 @@ class CellSimulation:
         :param simulation_title: Descriptive title of the simulation.
         :param initial_node_voltages: Optionally provide initial node voltages here.
         :param set_initial_voltages_for_outputs: Enable initial node voltage hints for output pins
+        :param temperature: Simulation temperature in degrees Celsius (.option TEMP).
 
         """
         assert isinstance(simulator, Simulator)
@@ -80,7 +82,7 @@ class CellSimulation:
         self.initial_node_voltages = initial_node_voltages if initial_node_voltages else dict()
         self.simulation_title = simulation_title
         self.ground_net = ground_net
-        self.temperature = 25
+        self.temperature = temperature
         self.output_load_capacitances = output_load_capacitances
         self.setup_statements = setup_statements
         self.set_initial_voltages_for_outputs = set_initial_voltages_for_outputs 
@@ -156,12 +158,18 @@ class CellSimulation:
         signal_source_statements += "\n"
         signal_source_statements += _generate_input_current_statements(self.ground_net, self.input_currents)
 
+        # Threads of ngspice's OpenMP device evaluation: OMP_NUM_THREADS if set (the spinit of
+        # ngspice may set num_threads=8, and with one lctime per core that oversubscribes the CPU)
+        threads = os.environ.get("OMP_NUM_THREADS", "").strip()
+        threads_statement = f"set num_threads={int(threads)}" if threads.isdigit() else ""
+
         sim_netlist = f"""* librecell {__name__}
 .title {self.simulation_title}
 
 .control
 * Exit on error with return value 1
 pre_set strict_errorhandling
+{threads_statement}
 .endc
 
 .option TEMP={self.temperature}
@@ -812,7 +820,12 @@ class NgSpiceInteractive(SimulatorSubprocess):
         
         if self._circuit_is_loaded:
             self.remove_circuit()
-            
+
+        # Threads of the OpenMP device evaluation (see CellSimulation._default_circuit)
+        threads = os.environ.get("OMP_NUM_THREADS", "").strip()
+        if threads.isdigit():
+            self.cmd(f"set num_threads={int(threads)}")
+
         lines = circuit.split('\n')
         for line in lines:
             line = line.strip()

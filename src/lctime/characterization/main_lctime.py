@@ -26,6 +26,7 @@ from ..logic.types import CombinationalOutput
 from .timing_combinatorial import characterize_comb_cell
 from .timing_sequential import *
 from .input_capacitance import characterize_input_capacitances
+from .leakage_power import characterize_leakage_power
 from .ngspice_subprocess import Simulator, NgSpiceInteractive, NgSpiceFileBased
 from . import flipflop
 from . import util
@@ -52,11 +53,16 @@ def _boolean_to_lambda(boolean: boolalg.Boolean, input_pins: List):
     :return:
     """
     simple = sympy.simplify(boolean)
-    atoms = boolean.atoms()
-    input_pins = [sympy.Symbol(i) for i in input_pins]
-    inputs = [i for i in input_pins if i in atoms]
-    f = sympy.lambdify(inputs, simple)
-    return f
+    # Every input pin is a parameter (is_unate_in_xi reads the signature, and callers pass inputs
+    # the function does not depend on: BENCD1, output x2 without m2), with a default, because
+    # other callers leave out the ones it does not use (the enable of a tri-state buffer).
+    names = [str(i) for i in input_pins]
+    atoms = {str(a) for a in boolean.atoms(sympy.Symbol)}
+    used = [n for n in names if n in atoms]
+    f0 = sympy.lambdify([sympy.Symbol(n) for n in used], simple)
+    namespace = {"_f0": f0}
+    exec(f"def _f({', '.join(n + '=False' for n in names)}):\n    return _f0({', '.join(used)})\n", namespace)
+    return namespace["_f"]
 
 
 def recognize_cell_from_liberty(cell_group: Group) -> Union[Latch, SingleEdgeDFF, Combinational]:
@@ -409,7 +415,7 @@ class LcTime:
         conf.supply_voltage = self.library['nom_voltage']
         logger.info('Supply voltage = {:f} V'.format(conf.supply_voltage))
         conf.temperature = self.library['nom_temperature']
-        logger.info('Temperature = {:f} V'.format(conf.temperature))
+        logger.info('Temperature = {:f} C'.format(conf.temperature))
 
         # Read trip points from liberty file.
         conf.trip_points = util.read_trip_points_from_liberty(self.library)
@@ -1040,7 +1046,9 @@ class CellSetup:
             output_load_capacitances={p: 0.0 for p in self.output_pins}, # TODO
             setup_statements=setup_statements,
             ground_net=cell_conf.ground_net,
-            simulation_title=f"characterization (combinational) of {cell_conf.cell_name}"
+            simulation_title=f"characterization (combinational) of {cell_conf.cell_name}",
+            # The temperature of the liberty template (nom_temperature)
+            temperature=cell_conf.global_conf.temperature
         )
 
         return simulation
@@ -1161,6 +1169,18 @@ class CellSetup:
                 abort("Characterization of latches is not yet supported.")
             else:
                 assert False, f"Unsupported cell type: {type(self.cell_type)}"
+
+            # Static power in every input state
+            characterize_leakage_power(
+                simulation,
+                self.lctime.library,
+                new_cell_group,
+                self.lctime.conf,
+                self.cell_type,
+                cell_conf,
+                self.input_pins,
+                self.output_pins,
+            )
 
         assert isinstance(new_cell_group, Group)
         return new_cell_group
@@ -1428,6 +1448,13 @@ def characterize_combinational_output(
 
         # Skip measuring the tri-state enable input.
         related_pins = sorted(set(input_pins_non_inverted) - constant_input_pins.keys())
+        # Only the inputs the output depends on: an arc from another input has no simulation
+        # (the output never toggles) and its tables came out as NaN (BENCD1: x2 does not depend on m2)
+        depends_on = {str(a) for a in cell_type.outputs[output_pin_symbol].function.atoms(sympy.Symbol)}
+        skipped = [p for p in related_pins if p not in depends_on]
+        if skipped:
+            logger.info(f"Output '{output_pin_name}' does not depend on {skipped}: no timing arcs from them.")
+        related_pins = [p for p in related_pins if p in depends_on]
         _input_pins = sorted(set(input_pins) - constant_input_pins.keys())
 
         # Characterize each from related_pin to output_pin.

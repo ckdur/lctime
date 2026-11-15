@@ -157,7 +157,9 @@ def characterize_input_capacitances(
         ground_net=cell_conf.ground_net,
         simulation_title=f"measure input capacitance of {cell_conf.cell_name} {active_pin}",
         # Let ngspice find the initial voltages for output pins.
-        set_initial_voltages_for_outputs=False
+        set_initial_voltages_for_outputs=False,
+        # The temperature of the liberty template (nom_temperature)
+        temperature=cell_conf.global_conf.temperature
     )
 
 

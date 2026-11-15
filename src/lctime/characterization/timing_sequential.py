@@ -246,8 +246,8 @@ def find_minimum_clock_pulse_width(
             # Simulate until output signal clearly reaches the other rail.
             # Waiting until the signal reaches ~50% is not sufficient because
             # it might be in a meta stable state.
-            threshold = 0.98 if rising_data_edge_in else 0.02
-            cmp = ">" if rising_data_edge_in else "<"
+            threshold = 0.98 if rising_data_edge_out else 0.02
+            cmp = ">" if rising_data_edge_out else "<"
             breakpoint_statement = f"stop when v({data_out}) {cmp} {supply_voltage * threshold} " \
                                    f"when time > {setup_time + time_between_pulses}"
             breakpoints = [breakpoint_statement]
@@ -325,15 +325,18 @@ def find_minimum_clock_pulse_width(
             output_voltage /= supply_voltage
 
             # Turn a falling edge into a rising edge by flipping the signal.
-            # This makes measurement of the delay easier.
-            if not rising_data_edge_in:
+            # This makes measurement of the delay easier. The output edge is the data edge unless
+            # the output is inverted (a flip-flop observed only through QN, SDFQND0).
+            rising_data_edge_out = rising_data_edge_in ^ inverted_output
+            if not rising_data_edge_out:
                 output_voltage = 1 - output_voltage
 
             # Get decision thresholds.
-            if rising_data_edge_in:
+            if rising_data_edge_out:
                 output_threshold = cfg.trip_points.output_threshold_rise
             else:
-                output_threshold = cfg.trip_points.output_threshold_fall
+                # The signal is flipped: so is its threshold
+                output_threshold = 1 - cfg.trip_points.output_threshold_fall
 
             # Get logical values at start and end.
             logic_out_start = output_voltage[0] > output_threshold
