@@ -20,6 +20,12 @@ from .piece_wise_linear import PieceWiseLinear
 logger = logging.getLogger(__name__)
 
 
+class SimulatorDied(RuntimeError):
+    """The simulator process exited while it was still needed (a crash, or an error with
+    strict_errorhandling)."""
+    pass
+
+
 def run_simulation(sim_file: str, ngspice_executable: str = 'ngspice'):
     """
     Invoke 'ngspice' to run the `sim_file`.
@@ -447,6 +453,9 @@ class SimulatorSubprocess(Simulator):
         self._stdout_reader_thread = None
         self._stderr_reader_thread = None
 
+        self._stderr_tail: List[str] = []
+        "Last lines of stderr, for the message when the process dies."
+
     def _start(self):
         self.proc = subprocess.Popen(
             [self.executable] + self.args,
@@ -456,10 +465,15 @@ class SimulatorSubprocess(Simulator):
             universal_newlines=True
         )
 
+        proc = self.proc
+        self._stderr_tail = []
+
+        # readline() returns '' at the end of the stream (the process exited): stop there,
+        # instead of spinning on it
         def read_stdout():
-            while self.proc:
-                line = self.proc.stdout.readline()
-                if line is None:
+            while True:
+                line = proc.stdout.readline()
+                if not line:
                     break
                 line = line.strip()
                 if not line:  # Skip empty lines.
@@ -468,13 +482,14 @@ class SimulatorSubprocess(Simulator):
                 self._from_stdout.put(line)
 
         def read_stderr():
-            while self.proc:
-                line = self.proc.stderr.readline()
-                if line is None:
+            while True:
+                line = proc.stderr.readline()
+                if not line:
                     break
                 line = line.strip()
                 if not line:  # Skip empty lines.
                     continue
+                self._stderr_tail = (self._stderr_tail + [line])[-10:]
                 # print("stderr:", line)
                 # Forward error messages to the logger.
                 if 'Error' in line:
@@ -493,10 +508,48 @@ class SimulatorSubprocess(Simulator):
             self.proc.kill()
             self.proc = None
 
+    def _dead(self) -> bool:
+        """The process has exited and all of its output has been read."""
+        t = self._stdout_reader_thread
+        return t is not None and not t.is_alive() and self._from_stdout.empty()
+
+    def _raise_dead(self):
+        code = self.proc.poll() if self.proc else None
+        if self.proc and code is None:
+            # The output is closed but the process is still there: wait for it a moment
+            try:
+                code = self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+        if code is not None and code < 0:
+            how = f"killed by signal {-code}"
+        else:
+            how = f"exit code {code}"
+        tail = "; ".join(self._stderr_tail[-3:])
+        hint = ""
+        if code is not None and code < 0 and not os.environ.get("DISPLAY"):
+            # ngspice -p crashes in its X11 event hook without a display
+            hint = " (ngspice -p segfaults without an X display: set DISPLAY)"
+        raise SimulatorDied(f"{self.executable} died ({how}){hint}" + (f": {tail}" if tail else ""))
+
     def readline(self, timeout: Optional[int] = 0.1) -> str:
+        """
+        Read a line of stdout. Returns `None` if there's nothing within the timeout
+        (`None`: wait as long as it takes). Raises `SimulatorDied` if the process exited
+        and there is nothing more to read.
+        """
+        if timeout is None:
+            while True:
+                try:
+                    return self._from_stdout.get(block=True, timeout=0.5)
+                except queue.Empty:
+                    if self._dead():
+                        self._raise_dead()
         try:
             return self._from_stdout.get(block=True, timeout=timeout)
         except queue.Empty:
+            if self._dead():
+                self._raise_dead()
             return None
 
     def drop_stdout(self):
@@ -524,10 +577,16 @@ class SimulatorSubprocess(Simulator):
             return None
 
     def _write(self, data: str):
-        self.proc.stdin.write(data)
+        try:
+            self.proc.stdin.write(data)
+        except (BrokenPipeError, ValueError):
+            self._raise_dead()
 
     def _flush(self):
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            self._raise_dead()
 
 def test_ngspice_file_based():
     import math
