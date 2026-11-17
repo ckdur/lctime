@@ -211,83 +211,96 @@ def characterize_input_capacitances(
             else:
                 breakpoint_statement = f"stop when v({active_pin}) < {vdd * 0.1}"
                 
-            # Initial node voltages.
-            # Add static input voltages
-            initial_conditions = input_voltages.copy()
-            initial_conditions[active_pin] = initial_voltage
-            initial_conditions[cell_conf.supply_net] = cfg.supply_voltage
+            # The edge of the input current: a step (1 fs) first, a 10 ps ramp if the simulation
+            # does not converge on the step (the thresholds are crossed after the ramp)
+            ps = 1e-12
+            edges = [1e-15, 10*ps]
+            for edge in edges:
+                # Initial node voltages.
+                # Add static input voltages
+                initial_conditions = input_voltages.copy()
+                initial_conditions[active_pin] = initial_voltage
+                initial_conditions[cell_conf.supply_net] = cfg.supply_voltage
 
-            # Add initial voltage of inverted input pin (if any).
-            if active_pin_inverted:
-                initial_conditions[active_pin_inverted] = initial_voltage_inv
+                # Add initial voltage of inverted input pin (if any).
+                if active_pin_inverted:
+                    initial_conditions[active_pin_inverted] = initial_voltage_inv
 
-            for net, voltage in initial_conditions.items():
-                simulation.set_initial_voltage(net, voltage)
-            simulation.simulator.reset()
+                for net, voltage in initial_conditions.items():
+                    simulation.set_initial_voltage(net, voltage)
+                simulation.simulator.reset()
 
-            # Set input voltages.
-            for net, value in input_voltages.items():
-                src = f"V{net}"
-                simulation.set_source(src, value)
+                # Set input voltages.
+                for net, value in input_voltages.items():
+                    src = f"V{net}"
+                    simulation.set_source(src, value)
 
-            # Set input current.
-            ps = 1e-15
-            ns = 1e-9
-            input_current_pwl = PieceWiseLinear(
-                [1*ns, 1*ns+1*ps],
-                [0.0, _input_current],
-                unit_y=""
-            )
+                # Set input current.
+                ns = 1e-9
+                input_current_pwl = PieceWiseLinear(
+                    [1*ns, 1*ns+edge],
+                    [0.0, _input_current],
+                    unit_y=""
+                )
 
-            simulation.set_source(f"I{active_pin}", input_current_pwl)
-            if active_pin_inverted:
-                simulation.set_source(f"I{active_pin_inverted}", -input_current_pwl)
+                simulation.set_source(f"I{active_pin}", input_current_pwl)
+                if active_pin_inverted:
+                    simulation.set_source(f"I{active_pin_inverted}", -input_current_pwl)
 
-            simulation.set_breakpoint(breakpoint_statement)
+                simulation.set_breakpoint(breakpoint_statement)
 
-            # Set output loads.
-            for pin in output_pins:
-                simulation.set_capacitance(f"Cload_{pin}", 1e-15)
+                # Set output loads.
+                for pin in output_pins:
+                    simulation.set_capacitance(f"Cload_{pin}", 1e-15)
 
-            time, voltages, currents = simulation.tran(
-                t_step=cfg.time_step, t_stop=time_max,
-                output_voltages=[active_pin],
-                output_currents=[],
-            )
+                time, voltages, currents = simulation.tran(
+                    t_step=cfg.time_step, t_stop=time_max,
+                    output_voltages=[active_pin],
+                    output_currents=[],
+                )
 
-            input_voltage = voltages[active_pin]
+                input_voltage = voltages[active_pin]
 
-            if cfg.debug_plots:
-                # File for debug plot of the waveforms.
-                sim_plot_file = os.path.join(cell_conf.debug_plot_dir, f"{file_name}_plot.svg")
+                if cfg.debug_plots:
+                    # File for debug plot of the waveforms.
+                    sim_plot_file = os.path.join(cell_conf.debug_plot_dir, f"{file_name}_plot.svg")
 
-                logger.info("Create plot of waveforms: {}".format(sim_plot_file))
-                import matplotlib
-                matplotlib.use('Agg')
-                import matplotlib.pyplot as plt
-                plt.close()
-                plt.title(f"Measure input capacitance of pin {active_pin}.")
-                plt.plot(time, input_voltage, label=f"V({active_pin}")
-                plt.legend()
-                plt.savefig(sim_plot_file)
-                plt.close()
+                    logger.info("Create plot of waveforms: {}".format(sim_plot_file))
+                    import matplotlib
+                    matplotlib.use('Agg')
+                    import matplotlib.pyplot as plt
+                    plt.close()
+                    plt.title(f"Measure input capacitance of pin {active_pin}.")
+                    plt.plot(time, input_voltage, label=f"V({active_pin}")
+                    plt.legend()
+                    plt.savefig(sim_plot_file)
+                    plt.close()
 
-            # Calculate average derivative of voltage by finding the slope of the line
-            # through the crossing point of the voltage with the two thresholds.
-            #
-            # TODO: How to chose the thresholds?
-            if input_rising:
-                thresh1 = vdd * cfg.trip_points.slew_lower_threshold_rise
-                thresh2 = vdd * cfg.trip_points.slew_upper_threshold_rise
-                assert thresh1 < thresh2
-            else:
-                thresh1 = vdd * cfg.trip_points.slew_upper_threshold_fall
-                thresh2 = vdd * cfg.trip_points.slew_lower_threshold_fall
-                assert thresh1 > thresh2
+                # Calculate average derivative of voltage by finding the slope of the line
+                # through the crossing point of the voltage with the two thresholds.
+                #
+                # TODO: How to chose the thresholds?
+                if input_rising:
+                    thresh1 = vdd * cfg.trip_points.slew_lower_threshold_rise
+                    thresh2 = vdd * cfg.trip_points.slew_upper_threshold_rise
+                    assert thresh1 < thresh2
+                else:
+                    thresh1 = vdd * cfg.trip_points.slew_upper_threshold_fall
+                    thresh2 = vdd * cfg.trip_points.slew_lower_threshold_fall
+                    assert thresh1 > thresh2
 
-            # Find transition times for both thresholds.
-            transition_time1 = transition_time(input_voltage, time, threshold=thresh1, n=-1)
-            transition_time2 = transition_time(input_voltage, time, threshold=thresh2, n=-1)
+                # Find transition times for both thresholds.
+                try:
+                    transition_time1 = transition_time(input_voltage, time, threshold=thresh1, n=-1)
+                    transition_time2 = transition_time(input_voltage, time, threshold=thresh2, n=-1)
+                    break
+                except IndexError:
+                    # No crossing: the transient aborted (ngspice: "Timestep too small" at the
+                    # edge of the current, OAI33D4 of ics55t9)
+                    if edge == edges[-1]:
+                        raise
+                    logger.warning(f"Input capacitance of {active_pin}: the simulation stopped at "
+                                   f"{time[-1]:.4g} s before the thresholds, again with a slower current edge")
             assert transition_time2 > transition_time1
 
             # Compute deltas of time and voltage between the crossing of the two thresholds.
