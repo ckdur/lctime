@@ -157,6 +157,30 @@ class PieceWiseLinear:
         return pwl_string
 
 
+# How a transition time (an input slew of the tables) becomes an input edge (set by main_lctime):
+#   scale: full 0-100 % duration of a linear edge per unit of transition time. 1 is lctime's
+#          original convention (the transition time is the whole ramp); 1 / (upper - lower slew
+#          threshold) * slew_derate_from_library makes the input edge have the transition time
+#          between the slew thresholds, as the output transitions are measured.
+#   driver: None, or a liberty normalized_driver_waveform (index_1: transition times [s],
+#          index_2: normalized voltages, times[i][j] [s]): the edge has that shape.
+EDGE = {"scale": 1.0, "driver": None}
+
+
+def _driver_times(transition_time):
+    """Times [s] of the normalized voltages of the driver waveform for a transition time."""
+    idx, volts, times = EDGE["driver"]
+    idx = np.asarray(idx)
+    times = np.asarray(times)
+    if transition_time <= idx[0]:
+        return volts, times[0] * transition_time / idx[0]
+    if transition_time >= idx[-1]:
+        return volts, times[-1] * transition_time / idx[-1]
+    i = int(np.searchsorted(idx, transition_time))
+    f = (transition_time - idx[i - 1]) / (idx[i] - idx[i - 1])
+    return volts, times[i - 1] + f * (times[i] - times[i - 1])
+
+
 class StepWave(PieceWiseLinear):
     def __init__(self, start_time,
                  polarity: bool = True,
@@ -171,6 +195,21 @@ class StepWave(PieceWiseLinear):
 
         transition_threshold = rise_threshold if polarity else 1 - fall_threshold
 
+        if EDGE["driver"] is not None and transition_time > 1e-14:
+            v, tv = _driver_times(transition_time)
+            v = np.asarray(v, dtype=float)
+            tv = np.asarray(tv, dtype=float)
+            t_th = float(np.interp(transition_threshold, v, tv))
+            x = list(tv - t_th + start_time)
+            y = list(v) if polarity else list(1 - v)
+            # strictly increasing times
+            for k in range(1, len(x)):
+                if x[k] <= x[k - 1]:
+                    x[k] = x[k - 1] + 1e-16
+            super().__init__(x=x, y=y, unit_x=unit_x, unit_y=unit_y)
+            return
+
+        transition_time = transition_time * EDGE["scale"]
         start = start_time - transition_threshold * transition_time
         end = start_time + ((1 - transition_threshold) * transition_time)
 

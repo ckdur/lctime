@@ -727,8 +727,11 @@ def get_clock_to_output_delay(
     # Upper bound: set by global config.
     time_step = max(cfg.time_step, min(clock_rise_time, input_rise_time) / 128)
     # The period is derived from the minimal clock pulse and is too short for large loads.
-    # The breakpoint ends the simulation once the output has switched, so a long limit is cheap.
-    simulation_end = t_clock_edge + max(4 * period, 1e-7)
+    # The breakpoint ends the simulation once the output has switched; an output that does not
+    # switch (the failing side of a setup / hold / pulse width search, about half of its
+    # simulations) runs to the end, so the limit is what an output edge can need (the slowest
+    # flip-flop transitions are ~1 ns), not more: 100 ns made the searches 5x slower.
+    simulation_end = t_clock_edge + max(4 * period, 10e-9)
 
     time, voltages, currents = simulation.tran(
         t_step=time_step, t_stop=simulation_end,
@@ -891,8 +894,11 @@ def characterize_flip_flop_setup_hold(
         'constrained_pin_transition': constrained_pin_transition,
         'setup_rise_constraint': setup_time_rise,
         'setup_fall_constraint': setup_time_fall,
-        'hold_rise_constraint': hold_time_rise,
-        'hold_fall_constraint': hold_time_fall,
+        # The hold edge is the second edge of the data pulse: the pulse of rising_data_edge_in
+        # (hold_time_rise) ends with a falling data edge, the liberty fall_constraint of the hold
+        # arc (the constraint of the falling transition of the constrained pin)
+        'hold_rise_constraint': hold_time_fall,
+        'hold_fall_constraint': hold_time_rise,
         'cell_rise': cell_rise,
         'cell_fall': cell_fall,
     }
@@ -1383,6 +1389,24 @@ def measure_flip_flop_setup_hold(
     logger.info(f"max delays (rise): {min_hold_delay_rise}")
     logger.info(f"max delays (fall): {min_hold_delay_fall}")
 
+    result = FFSetupHoldResult()
+    result.minimum_delay_rise = min_rise_delay
+    result.minimum_delay_fall = min_fall_delay
+
+    if cfg.setup_hold_mode == "independent":
+        # The constraints STA checks: setup with the data stable long after the edge, hold with
+        # the data stable long before it (the unconditional values above).
+        result.dependent_setup_time_rise = min_setup_time_uncond_rise
+        result.dependent_setup_time_fall = min_setup_time_uncond_fall
+        result.dependent_setup_delay_rise = min_setup_delay_rise
+        result.dependent_setup_delay_fall = min_setup_delay_fall
+        result.dependent_hold_time_rise = min_hold_time_uncond_rise
+        result.dependent_hold_time_fall = min_hold_time_uncond_fall
+        result.dependent_hold_delay_rise = min_hold_delay_rise
+        result.dependent_hold_delay_fall = min_hold_delay_fall
+        return result
+    assert cfg.setup_hold_mode == "dependent", cfg.setup_hold_mode
+
     # Find dependent setup time.
     logger.info("Measure dependent minimal setup time.")
     dependent_setup_time_rise, dependent_setup_delay_rise = \
@@ -1409,8 +1433,6 @@ def measure_flip_flop_setup_hold(
     logger.info(f"dep. hold (rise, fall): {dependent_hold_time_rise}, {dependent_hold_time_fall}")
     logger.info(f"dep. hold delay (rise, fall): {dependent_hold_delay_rise}, {dependent_hold_delay_fall}")
 
-    result = FFSetupHoldResult()
-
     result.dependent_setup_time_rise = dependent_setup_time_rise
     result.dependent_setup_time_fall = dependent_setup_time_fall
     result.dependent_setup_delay_rise = dependent_setup_delay_rise
@@ -1420,9 +1442,6 @@ def measure_flip_flop_setup_hold(
     result.dependent_hold_time_fall = dependent_hold_time_fall
     result.dependent_hold_delay_rise = dependent_hold_delay_rise
     result.dependent_hold_delay_fall = dependent_hold_delay_fall
-
-    result.minimum_delay_rise = min_rise_delay
-    result.minimum_delay_fall = min_fall_delay
 
     return result
 

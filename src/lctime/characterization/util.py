@@ -162,6 +162,16 @@ class CharacterizationConfig:
         of setup and hold times.
         """
 
+        self.setup_hold_mode: str = "independent"
+        """
+        How setup and hold are measured. "independent" (default): the setup time with the data
+        stable long after the clock edge, the hold time with the data stable long before it, the
+        two constraints that a static timing analyzer checks separately. "dependent" (lctime
+        upstream): each with the other side at its own minimum + 10 ps; with slow data edges the
+        data then never settles before the hold edge, and the hold time grows with the data
+        transition (about half of it), a pessimism no circuit has.
+        """
+
         self.input_current_for_capacitance_measurement = 10000e-9  # [A]
         """
         Define the current that is pushed into an input to measure the input capacitance.

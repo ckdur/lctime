@@ -180,6 +180,22 @@ def abort(message: str, exit_code=1):
     exit(exit_code)
 
 
+def read_driver_waveform(library, name):
+    """(index_1 [s], normalized voltages, times [s]) of a normalized_driver_waveform group."""
+    import numpy as np
+    time_unit = 1e-9
+    for g in library.get_groups('normalized_driver_waveform'):
+        names = [a.name for a in g.attributes]
+        n = str(g['driver_waveform_name']).strip('"') if 'driver_waveform_name' in names else 'default'
+        if n != name:
+            continue
+        idx1 = np.array(g.get_array('index_1')[0], dtype=float)
+        idx2 = np.array(g.get_array('index_2')[0], dtype=float)
+        vals = np.array(g.get_array('values'), dtype=float).reshape(len(idx1), len(idx2))
+        return idx1 * time_unit, idx2, vals * time_unit
+    raise ValueError(f"no normalized_driver_waveform {name} in the liberty template")
+
+
 def main():
     """
     Command-line tool for cell characterization.
@@ -307,6 +323,22 @@ class LcTime:
                             type=float,
                             help='Specify the simulation time-step in seconds. Default is 10e-12.')
 
+        parser.add_argument('--setup-hold', choices=['independent', 'dependent'], default='independent',
+                            help='Setup and hold measurement: independent (each with the other side unconstrained, '
+                                 'what STA checks; default) or dependent (each at the minimum of the other + 10 ps, '
+                                 'lctime upstream).')
+
+        parser.add_argument('--input-edge', choices=['slew', 'full'], default='slew',
+                            help='slew (default): an input edge takes the transition time between the slew '
+                                 'thresholds (times slew_derate_from_library), as the output transitions are '
+                                 'measured; full: the transition time is the whole 0-100 %% ramp (lctime '
+                                 'upstream, inputs 1 / 0.6 times faster than the index with 20-80 %% thresholds).')
+
+        parser.add_argument('--driver-waveform', default=None, metavar='NAME',
+                            help='Input edges shaped by the normalized_driver_waveform of the liberty template '
+                                 '(NAME: its driver_waveform_name, or "default" for the one without a name) '
+                                 'instead of linear ramps.')
+
         parser.add_argument('--debug', action='store_true',
                             help='Enable debug mode (more verbose logging).')
 
@@ -420,6 +452,20 @@ class LcTime:
         # Read trip points from liberty file.
         conf.trip_points = util.read_trip_points_from_liberty(self.library)
         logger.debug(conf.trip_points)
+
+        # Input edges (piece_wise_linear.EDGE)
+        from . import piece_wise_linear as pwl
+        tp = conf.trip_points
+        derate = float(self.library['slew_derate_from_library']) \
+            if 'slew_derate_from_library' in [a.name for a in self.library.attributes] else 1.0
+        if self.args.input_edge == 'slew':
+            pwl.EDGE["scale"] = derate / (tp.slew_upper_threshold_rise - tp.slew_lower_threshold_rise)
+        else:
+            pwl.EDGE["scale"] = 1.0
+        if self.args.driver_waveform:
+            pwl.EDGE["driver"] = read_driver_waveform(self.library, self.args.driver_waveform)
+        logger.info(f"input edges: {self.args.input_edge}, scale {pwl.EDGE['scale']:.4g}, "
+                    f"driver waveform {self.args.driver_waveform}")
         
         # Get timing corner from liberty file.
         # TODO: let user overwrite it.
@@ -443,6 +489,7 @@ class LcTime:
         if time_resolution_seconds > 1e-9:
             logger.warning(f"Timestep is larger than 1ns: {time_resolution_seconds}s")
         conf.time_step = time_resolution_seconds
+        conf.setup_hold_mode = self.args.setup_hold
         
         conf.workingdir = self.workingdir
         conf.debug = self.args.debug
